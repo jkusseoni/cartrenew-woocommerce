@@ -3,7 +3,7 @@ Contributors: cartrenew
 Tags: woocommerce, abandoned cart, whatsapp, cart recovery, cart abandonment
 Requires at least: 6.0
 Tested up to: 7.1
-Stable tag: 0.1.6
+Stable tag: 0.1.7
 Requires PHP: 7.4
 Requires Plugins: woocommerce
 License: GPLv2 or later
@@ -119,6 +119,14 @@ Deleting the plugin from the Plugins screen removes the `wp_cartrenew_carts` tab
 3. WhatsApp opt-in at checkout, using the billing phone number
 
 == Changelog ==
+= 0.1.7 =
+* Fixed: a shopper who logged in before buying could get a WhatsApp reminder after the purchase. Their guest cart now moves to their account on login.
+* Fixed: emptying the cart now cancels the pending reminder.
+* Fixed: overlapping cron runs could send the same reminder twice. Each cart is now claimed before it is sent.
+* Fixed: logged-in customers who already bought once now get reminders for later abandoned carts.
+* Improved: temporary failures (network errors, timeouts, rate limits, server errors) are retried on later runs, up to 5 attempts per cart.
+* Fixed: phone numbers typed without a country code no longer lose it when they are 11 digits long, and numbers that already include it are not prefixed twice.
+
 = 0.1.6 =
 * Fixed: on the block-based WooCommerce cart the WhatsApp opt-in box could overlap the cart items. It now sits under the items.
 
@@ -157,6 +165,9 @@ Deleting the plugin from the Plugins screen removes the `wp_cartrenew_carts` tab
 * CartRenew API integration for WhatsApp message delivery
 
 == Upgrade Notice ==
+= 0.1.7 =
+Stops reminders after a purchase made after logging in or after emptying the cart, prevents duplicate reminders and retries temporary send failures.
+
 = 0.1.6 =
 Fixes the WhatsApp opt-in box overlapping the cart on the block-based WooCommerce cart.
 
