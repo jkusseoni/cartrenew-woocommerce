@@ -16,9 +16,45 @@ class CartRenew_WC_Tracker {
 		add_action( 'woocommerce_after_cart_item_quantity_update', array( __CLASS__, 'save_snapshot' ) );
 		add_action( 'woocommerce_cart_item_removed', array( __CLASS__, 'save_snapshot' ) );
 
+		// Login: follow WooCommerce moving the guest session to the user id
+		// (WooCommerce 8.8+), with wp_login as the fallback for older versions.
+		add_action( 'woocommerce_guest_session_to_user_id', array( __CLASS__, 'migrate_guest_cart' ), 10, 2 );
+		add_action( 'wp_login', array( __CLASS__, 'migrate_guest_cart_on_login' ), 10, 2 );
+
 		// Order placed → this cart is recovered, stop any pending send.
 		add_action( 'woocommerce_checkout_order_processed', array( __CLASS__, 'mark_recovered' ), 10, 1 );
 		add_action( 'woocommerce_thankyou', array( __CLASS__, 'mark_recovered' ), 10, 1 );
+	}
+
+	/**
+	 * Hook: woocommerce_guest_session_to_user_id( $guest_session_id, $user_session_id ).
+	 */
+	public static function migrate_guest_cart( $guest_session_id, $user_id ) {
+		$user_id = absint( $user_id );
+		if ( '' === (string) $guest_session_id || ! $user_id || (string) $guest_session_id === (string) $user_id ) {
+			return;
+		}
+		CartRenew_WC_DB::migrate_cart_key( 'session_' . $guest_session_id, self::user_cart_key( $user_id ) );
+	}
+
+	/**
+	 * Hook: wp_login( $user_login, $user ). At this point the WooCommerce
+	 * session still carries the guest customer id.
+	 */
+	public static function migrate_guest_cart_on_login( $user_login, $user = null ) {
+		if ( ! function_exists( 'WC' ) || ! WC() || ! WC()->session || ! is_object( $user ) || empty( $user->ID ) ) {
+			return;
+		}
+		$guest_session_id = (string) WC()->session->get_customer_id();
+		// A numeric customer id is a logged-in user's session, not a guest one.
+		if ( '' === $guest_session_id || ctype_digit( $guest_session_id ) ) {
+			return;
+		}
+		self::migrate_guest_cart( $guest_session_id, $user->ID );
+	}
+
+	private static function user_cart_key( $user_id ) {
+		return 'user_' . absint( $user_id );
 	}
 
 	/**
@@ -30,7 +66,7 @@ class CartRenew_WC_Tracker {
 		}
 
 		if ( is_user_logged_in() ) {
-			return 'user_' . get_current_user_id();
+			return self::user_cart_key( get_current_user_id() );
 		}
 
 		$customer_id = WC()->session->get_customer_id();

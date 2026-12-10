@@ -134,6 +134,68 @@ test( 'tracker: order placed marks cart recovered, and restored original too', f
 	assert_same( 77, (int) row_by_key( 'orig' )->order_id );
 } );
 
+// ---- Guest -> login migration ----
+function guest_cart_then_login() {
+	configure_store();
+	WC()->session->set( 'cartrenew_phone', '919876543210' );
+	WC()->session->set( 'cartrenew_consent', 'yes' );
+	WC()->cart->add_to_cart( 11, 1, 0, array() );
+	CartRenew_WC_Tracker::save_snapshot();
+	assert_same( 'tracking', row_by_key( 'session_guest123' )->status );
+}
+
+test( 'login: guest cart moves to the user key; buying as the user leaves nothing to message', function () {
+	guest_cart_then_login();
+	CartRenew_WC_Tracker::migrate_guest_cart( 'guest123', '1' );
+	$GLOBALS['wp']['user']['logged_in'] = true;
+	assert_null( row_by_key( 'session_guest123' ) );
+	assert_same( 'tracking', row_by_key( 'user_1' )->status );
+	CartRenew_WC_Tracker::mark_recovered( 55 );
+	assert_same( 'recovered', row_by_key( 'user_1' )->status );
+	assert_count( 1, $GLOBALS['wpdb']->all() );
+	configure_store();
+	$GLOBALS['wpdb']->query( "UPDATE wp_cartrenew_carts SET last_activity = '2000-01-01 00:00:00'" );
+	CartRenew_WC_Cron::run();
+	assert_count( 0, $GLOBALS['wp']['http_calls'] );
+} );
+
+test( 'login: wp_login fallback uses the guest session id', function () {
+	guest_cart_then_login();
+	CartRenew_WC_Tracker::migrate_guest_cart_on_login( 'asha', (object) array( 'ID' => 7 ) );
+	assert_null( row_by_key( 'session_guest123' ) );
+	assert_same( 'tracking', row_by_key( 'user_7' )->status );
+	// Running both hooks is harmless.
+	CartRenew_WC_Tracker::migrate_guest_cart( 'guest123', '7' );
+	assert_count( 1, $GLOBALS['wpdb']->all() );
+	// Session already belongs to a user: nothing to migrate.
+	WC()->session->customer_id = '7';
+	CartRenew_WC_Tracker::migrate_guest_cart_on_login( 'asha', (object) array( 'ID' => 7 ) );
+	assert_count( 1, $GLOBALS['wpdb']->all() );
+} );
+
+test( 'login: stale tracking row under the user key is replaced by the guest cart', function () {
+	guest_cart_then_login();
+	seed_cart( 'user_1', 600, array( 'cart_total' => 1.0 ) );
+	CartRenew_WC_Tracker::migrate_guest_cart( 'guest123', 1 );
+	assert_count( 1, $GLOBALS['wpdb']->all() );
+	assert_same( 'tracking', row_by_key( 'user_1' )->status );
+	assert_true( 1.0 !== (float) row_by_key( 'user_1' )->cart_total, 'guest snapshot kept' );
+} );
+
+test( 'login: user key with history keeps its row; guest tracking row is dropped', function () {
+	guest_cart_then_login();
+	seed_cart( 'user_1', 600, array( 'status' => 'sent' ) );
+	CartRenew_WC_Tracker::migrate_guest_cart( 'guest123', 1 );
+	assert_null( row_by_key( 'session_guest123' ) );
+	assert_same( 'sent', row_by_key( 'user_1' )->status );
+} );
+
+test( 'login: hooks are registered', function () {
+	$h = $GLOBALS['wp_hooks'];
+	assert_true( in_array( array( 'CartRenew_WC_Tracker', 'migrate_guest_cart' ), $h['woocommerce_guest_session_to_user_id'], true ) );
+	assert_true( in_array( array( 'CartRenew_WC_Tracker', 'migrate_guest_cart_on_login' ), $h['wp_login'], true ) );
+} );
+
 // ---- Settings ----
 test( 'settings: defaults', function () {
 	$s = CartRenew_WC_Settings::get_settings();

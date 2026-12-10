@@ -102,6 +102,63 @@ class CartRenew_WC_DB {
 	}
 
 	/**
+	 * The shopper logged in: WooCommerce moved their guest session to their
+	 * user id, so move the guest snapshot (session_<id>) to the user's key.
+	 * Otherwise the guest row stays "tracking" while the order is recorded
+	 * against the user key, and a reminder goes out after the purchase.
+	 */
+	public static function migrate_cart_key( $old_cart_key, $new_cart_key ) {
+		global $wpdb;
+
+		if ( ! $old_cart_key || ! $new_cart_key || $old_cart_key === $new_cart_key ) {
+			return;
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- custom table, no core API available
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.NoCaching -- transient cart data, caching not beneficial
+		$old = $wpdb->get_row(
+			$wpdb->prepare(
+				"SELECT id, status FROM {$wpdb->prefix}cartrenew_carts WHERE cart_key = %s",
+				$old_cart_key
+			)
+		);
+		if ( ! $old ) {
+			return;
+		}
+
+		// An older still-tracking snapshot under the user key is superseded by
+		// the cart the shopper is using now (WooCommerce carries it over on login).
+		self::delete_tracking_cart( $new_cart_key );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- custom table, no core API available
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.NoCaching -- transient cart data, caching not beneficial
+		$taken = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT COUNT(*) FROM {$wpdb->prefix}cartrenew_carts WHERE cart_key = %s",
+				$new_cart_key
+			)
+		);
+
+		if ( ! (int) $taken ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- custom table, no core API available
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.NoCaching -- transient cart data, caching not beneficial
+			$wpdb->update(
+				self::table_name(),
+				array(
+					'cart_key'      => $new_cart_key,
+					'last_activity' => current_time( 'mysql' ),
+				),
+				array( 'id' => $old->id )
+			);
+			return;
+		}
+
+		// The user key already has history (sent / recovered / ...): keep one row
+		// per key and drop the orphaned guest snapshot so it is never messaged.
+		self::delete_tracking_cart( $old_cart_key );
+	}
+
+	/**
 	 * Update a cart's status. With $expected_status the update only applies
 	 * while the row is still in that status (compare-and-set), so a concurrent
 	 * transition (e.g. recovered by an order) is never overwritten.

@@ -106,6 +106,11 @@ class FakeWpdb {
 		return $row ? $row : null;
 	}
 
+	public function get_var( $sql ) {
+		$v = $this->pdo->query( $sql )->fetchColumn();
+		return false === $v ? null : $v;
+	}
+
 	public function get_results( $sql ) {
 		return $this->pdo->query( $sql )->fetchAll( PDO::FETCH_OBJ );
 	}
