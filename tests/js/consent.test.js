@@ -29,3 +29,22 @@ test('00 prefix converted', () => assert.strictEqual(np('0044 7911 123456', 'IN'
 test('already has country code (12 digits, no +) left alone', () => assert.strictEqual(np('919876543210', ''), '919876543210'));
 test('empty / null input', () => { assert.strictEqual(np('', ''), ''); assert.strictEqual(np(null, ''), ''); });
 test('no default cc and no country: digits only', () => assert.strictEqual(make({})('9876543210', ''), '9876543210'));
+
+// Store / billing country decides the code; a code the shopper already typed is not doubled.
+const cases = [
+  ['919876543210', 'IN', '919876543210'],
+  ['9876543210', 'IN', '919876543210'],
+  ['4155552671', 'US', '14155552671'],
+  ['14155552671', 'US', '14155552671'],
+  ['447123456789', 'GB', '447123456789'],
+  ['7123456789', 'GB', '447123456789'],
+  ['015123456789', 'DE', '4915123456789'], // 11-digit national number still gets 49
+];
+for (const [raw, country, want] of cases) {
+  test(`${raw} (${country}) -> ${want}`, () => assert.strictEqual(np(raw, country), want));
+}
+test('cart page: store country (US) used, never a hardcoded 91', () => {
+  const us = make({ default_cc: '1', calling_codes: cfg.calling_codes });
+  assert.strictEqual(us('4155552671', ''), '14155552671');
+  assert.strictEqual(us('14155552671', ''), '14155552671');
+});

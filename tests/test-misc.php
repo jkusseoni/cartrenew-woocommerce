@@ -62,6 +62,18 @@ test( 'consent form: checkbox is never pre-ticked', function () {
 	assert_not_contains( 'checked', $html );
 } );
 
+test( 'consent assets: calling code comes from the store base country', function () {
+	configure_store();
+	set_page( 'cart' );
+	foreach ( array( 'IN' => '91', 'US' => '1', 'GB' => '44', 'DO' => '1809' ) as $country => $cc ) {
+		WC()->countries->base = $country;
+		CartRenew_WC_Consent::enqueue_assets();
+		$cfg = $GLOBALS['wp']['localized']['cartrenew-consent']['CartRenewConsent'];
+		assert_same( $cc, $cfg['default_cc'], $country );
+		assert_same( '44', $cfg['calling_codes']['GB'] );
+	}
+} );
+
 // ---- Tracker ----
 test( 'tracker: snapshot stores product_id/variation for restore', function () {
 	configure_store();

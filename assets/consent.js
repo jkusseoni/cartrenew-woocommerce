@@ -113,12 +113,17 @@ jQuery(function ($) {
 			return digits.substring(2);
 		}
 
-		// National number: drop the trunk "0" and add the country's code.
+		// National number: drop the trunk "0" and add the country's code, unless
+		// the shopper already typed it (11+ digits starting with the code, e.g.
+		// "919876543210"). Same rule as the backend's toE164 (lib/phone.ts).
 		digits = digits.replace(/^0+/, '');
-		if (cc && digits.length > 0 && digits.length <= 10) {
-			return cc + digits;
+		if (!cc || !digits) {
+			return digits;
 		}
-		return digits;
+		if (digits.indexOf(cc) === 0 && digits.length >= 11) {
+			return digits;
+		}
+		return cc + digits;
 	}
 
 	var saveTimer = null;
