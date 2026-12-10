@@ -10,6 +10,9 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class CartRenew_WC_Tracker {
 
+	/** User meta: id of the order that closed the user's previous cart. */
+	const CYCLE_META = 'cartrenew_cart_cycle';
+
 	public static function init() {
 		add_action( 'woocommerce_cart_updated', array( __CLASS__, 'save_snapshot' ) );
 		add_action( 'woocommerce_add_to_cart', array( __CLASS__, 'save_snapshot' ) );
@@ -53,8 +56,17 @@ class CartRenew_WC_Tracker {
 		self::migrate_guest_cart( $guest_session_id, $user->ID );
 	}
 
+	/**
+	 * user_<id>, plus the id of the user's last order once they have bought:
+	 * each completed order starts a new cart key, so the next abandoned cart
+	 * is tracked afresh (the old row stays recovered, and the backend, which
+	 * de-duplicates per cart_key, sees a new cart). Page views alone never
+	 * re-arm a recovered cart.
+	 */
 	private static function user_cart_key( $user_id ) {
-		return 'user_' . absint( $user_id );
+		$user_id = absint( $user_id );
+		$cycle   = absint( get_user_meta( $user_id, self::CYCLE_META, true ) );
+		return 'user_' . $user_id . ( $cycle ? '_o' . $cycle : '' );
 	}
 
 	/**
@@ -140,6 +152,11 @@ class CartRenew_WC_Tracker {
 		}
 
 		CartRenew_WC_DB::mark_status( $cart_key, 'recovered', array( 'order_id' => absint( $order_id ) ) );
+
+		// Logged-in shopper: their next cart gets a new key (see user_cart_key()).
+		if ( is_user_logged_in() && absint( $order_id ) ) {
+			update_user_meta( get_current_user_id(), self::CYCLE_META, absint( $order_id ) );
+		}
 
 		// The shopper came back through a WhatsApp restore link: the original cart
 		// (the one the reminder was sent for) is the one that was recovered.

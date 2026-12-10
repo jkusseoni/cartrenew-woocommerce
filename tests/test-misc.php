@@ -134,6 +134,40 @@ test( 'tracker: order placed marks cart recovered, and restored original too', f
 	assert_same( 77, (int) row_by_key( 'orig' )->order_id );
 } );
 
+test( 'tracker: after an order, a logged-in shopper\'s next cart is tracked under a new key', function () {
+	configure_store();
+	$GLOBALS['wp']['user']['logged_in'] = true;
+	WC()->cart->add_to_cart( 11, 1, 0, array() );
+	CartRenew_WC_Tracker::save_snapshot();
+	CartRenew_WC_Tracker::mark_recovered( 55 );
+	CartRenew_WC_Tracker::mark_recovered( 55 ); // thankyou fires it again
+	assert_same( 'recovered', row_by_key( 'user_1' )->status );
+	// WooCommerce empties the cart; page views with an empty cart re-arm nothing.
+	WC()->cart->items = array();
+	CartRenew_WC_Tracker::save_snapshot();
+	CartRenew_WC_Tracker::save_snapshot();
+	assert_count( 1, $GLOBALS['wpdb']->all() );
+	assert_same( 'recovered', row_by_key( 'user_1' )->status );
+	// A new cart later is a new abandonment cycle.
+	WC()->cart->add_to_cart( 12, 1, 0, array() );
+	CartRenew_WC_Tracker::save_snapshot();
+	assert_same( 'tracking', row_by_key( 'user_1_o55' )->status );
+	assert_same( 'recovered', row_by_key( 'user_1' )->status );
+	$GLOBALS['wpdb']->query( "UPDATE wp_cartrenew_carts SET last_activity = datetime('now', '-1 hour'), phone_number = '919876543210', consent = 1" );
+	CartRenew_WC_Cron::run();
+	assert_count( 1, $GLOBALS['wp']['http_calls'] );
+	assert_same( 'user_1_o55', sent_body()['cart_key'] );
+} );
+
+test( 'tracker: a messaged (sent) logged-in cart is not re-armed by later page views', function () {
+	configure_store();
+	$GLOBALS['wp']['user']['logged_in'] = true;
+	seed_cart( 'user_1', 120, array( 'status' => 'sent' ) );
+	WC()->cart->add_to_cart( 11, 1, 0, array() );
+	CartRenew_WC_Tracker::save_snapshot();
+	assert_same( 'sent', row_by_key( 'user_1' )->status );
+} );
+
 // ---- Guest -> login migration ----
 function guest_cart_then_login() {
 	configure_store();
@@ -232,6 +266,7 @@ test( 'settings: activation redirect is one-shot and skips bulk activation', fun
 	CartRenew_WC_Settings::maybe_redirect_after_activation();
 	assert_count( 0, $GLOBALS['wp']['redirects'] );
 	assert_false( get_transient( 'cartrenew_wc_activation_redirect' ) );
+	assert_same( '', get_user_meta( 1, 'cartrenew_cart_cycle', true ) );
 } );
 
 test( 'settings: render_page works connected and disconnected', function () {
@@ -278,6 +313,7 @@ test( 'feedback: user without activate_plugins -> 403', function () {
 test( 'uninstall: drops table, options, transients and cron hook', function () {
 	configure_store();
 	update_option( 'cartrenew_wc_db_version', '0.1.5' );
+	update_user_meta( 1, 'cartrenew_cart_cycle', 55 );
 	set_transient( 'cartrenew_wc_limit_reached', 1 );
 	set_transient( 'cartrenew_wc_activation_redirect', 1 );
 	seed_cart( 'x', 10 );
@@ -289,6 +325,7 @@ test( 'uninstall: drops table, options, transients and cron hook', function () {
 	assert_false( get_option( 'cartrenew_wc_db_version' ) );
 	assert_false( get_transient( 'cartrenew_wc_limit_reached' ) );
 	assert_false( get_transient( 'cartrenew_wc_activation_redirect' ) );
+	assert_same( '', get_user_meta( 1, 'cartrenew_cart_cycle', true ) );
 	assert_same( array( 'cartrenew_wc_check_abandoned' ), $GLOBALS['wp']['cleared_cron'] );
 	$threw = false;
 	try { $GLOBALS['wpdb']->all(); } catch ( PDOException $e ) { $threw = true; }

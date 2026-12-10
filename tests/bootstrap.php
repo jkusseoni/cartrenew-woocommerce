@@ -215,6 +215,19 @@ function delete_option( $k ) {
 	unset( $GLOBALS['wp']['options'][ $k ] );
 	return true;
 }
+function get_user_meta( $uid, $k = '', $single = false ) {
+	return $GLOBALS['wp']['user_meta'][ $uid ][ $k ] ?? '';
+}
+function update_user_meta( $uid, $k, $v ) {
+	$GLOBALS['wp']['user_meta'][ $uid ][ $k ] = $v;
+	return true;
+}
+function delete_metadata( $type, $id, $k, $v = '', $all = false ) {
+	foreach ( $GLOBALS['wp']['user_meta'] ?? array() as $uid => $meta ) {
+		unset( $GLOBALS['wp']['user_meta'][ $uid ][ $k ] );
+	}
+	return true;
+}
 function get_transient( $k ) {
 	return array_key_exists( $k, $GLOBALS['wp']['transients'] ) ? $GLOBALS['wp']['transients'][ $k ] : false;
 }
