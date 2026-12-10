@@ -52,7 +52,11 @@ test( 'api: HTTP code mapping (402 limit, 4xx/5xx error, 2xx ok)', function () {
 	$row = row_by_key( 'x' );
 	foreach ( array( 402 => 'cartrenew_trial_limit', 401 => 'cartrenew_api_error', 404 => 'cartrenew_api_error', 500 => 'cartrenew_api_error', 422 => 'cartrenew_api_error' ) as $code => $err ) {
 		queue_http( http_response( $code ) );
-		assert_same( $err, CartRenew_WC_API::send_abandoned_cart( $row )->get_error_code(), (string) $code );
+		$e = CartRenew_WC_API::send_abandoned_cart( $row );
+		assert_same( $err, $e->get_error_code(), (string) $code );
+		if ( 'cartrenew_api_error' === $err ) {
+			assert_same( $code, $e->get_error_data()['status'], "$code status carried" );
+		}
 	}
 	foreach ( array( 200, 202 ) as $code ) {
 		queue_http( http_response( $code ) );

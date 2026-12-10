@@ -13,6 +13,9 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class CartRenew_WC_DB {
 
+	/** Sends that may fail transiently before a cart is given up as send_failed. */
+	const MAX_SEND_ATTEMPTS = 5;
+
 	public static function table_name() {
 		global $wpdb;
 		return $wpdb->prefix . 'cartrenew_carts';
@@ -41,6 +44,7 @@ class CartRenew_WC_DB {
 			created_at DATETIME NOT NULL,
 			sent_at DATETIME NULL,
 			restore_token VARCHAR(64) NULL,
+			send_attempts SMALLINT UNSIGNED NOT NULL DEFAULT 0,
 			PRIMARY KEY  (id),
 			KEY cart_key (cart_key),
 			KEY restore_token (restore_token),
@@ -123,6 +127,31 @@ class CartRenew_WC_DB {
 	 */
 	public static function claim_for_send( $cart_key ) {
 		return 0 < self::mark_status( $cart_key, 'pending_send', array(), 'tracking' );
+	}
+
+	/**
+	 * A claimed cart failed transiently: hand it back to "tracking" so the next
+	 * sweep retries it, until MAX_SEND_ATTEMPTS failures, then send_failed.
+	 * Returns true when the cart will be retried.
+	 */
+	public static function release_for_retry( $cart_row ) {
+		$attempts = ( isset( $cart_row->send_attempts ) ? (int) $cart_row->send_attempts : 0 ) + 1;
+
+		if ( $attempts >= self::MAX_SEND_ATTEMPTS ) {
+			self::mark_status(
+				$cart_row->cart_key,
+				'send_failed',
+				array(
+					'sent_at'       => current_time( 'mysql' ),
+					'send_attempts' => $attempts,
+				),
+				'pending_send'
+			);
+			return false;
+		}
+
+		self::mark_status( $cart_row->cart_key, 'tracking', array( 'send_attempts' => $attempts ), 'pending_send' );
+		return true;
 	}
 
 	/**

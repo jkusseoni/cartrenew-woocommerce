@@ -30,6 +30,9 @@ class WP_Error {
 	public function get_error_message() {
 		return $this->message;
 	}
+	public function get_error_data() {
+		return $this->data;
+	}
 }
 
 /** Thrown by stubs of functions that end the request in WordPress. */
@@ -73,7 +76,8 @@ class FakeWpdb {
 				last_activity TEXT NOT NULL,
 				created_at TEXT NOT NULL,
 				sent_at TEXT NULL,
-				restore_token TEXT NULL
+				restore_token TEXT NULL,
+				send_attempts INTEGER NOT NULL DEFAULT 0
 			)'
 		);
 	}

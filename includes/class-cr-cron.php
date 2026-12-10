@@ -8,7 +8,9 @@ if ( ! defined( 'ABSPATH' ) ) {
  * that have gone quiet past the configured wait time, with phone + consent
  * present, and hands each one to CartRenew_WC_API. Each cart is claimed
  * atomically (tracking -> pending_send) before sending, so overlapping runs
- * never send the same cart twice; it then ends as 'sent' or 'send_failed'.
+ * never send the same cart twice. It then ends as 'sent' or 'send_failed';
+ * transient failures (network, 408/425/429/5xx) return it to 'tracking' for
+ * a later sweep, up to CartRenew_WC_DB::MAX_SEND_ATTEMPTS times.
  */
 class CartRenew_WC_Cron {
 
@@ -53,14 +55,20 @@ class CartRenew_WC_Cron {
 			}
 
 			if ( is_wp_error( $result ) ) {
-				CartRenew_WC_DB::mark_status(
-					$cart->cart_key,
-					'send_failed',
-					array( 'sent_at' => current_time( 'mysql' ) ),
-					'pending_send'
-				);
+				// Timeouts, 429 and 5xx go back to the queue (with a cap); the rest are final.
+				$retrying = false;
+				if ( CartRenew_WC_API::is_retryable_error( $result ) ) {
+					$retrying = CartRenew_WC_DB::release_for_retry( $cart );
+				} else {
+					CartRenew_WC_DB::mark_status(
+						$cart->cart_key,
+						'send_failed',
+						array( 'sent_at' => current_time( 'mysql' ) ),
+						'pending_send'
+					);
+				}
 				// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- intentional debug trail during dev.
-				error_log( 'CartRenew WC send failed for cart ' . $cart->cart_key . ': ' . $result->get_error_message() );
+				error_log( 'CartRenew WC send failed for cart ' . $cart->cart_key . ( $retrying ? ' (will retry)' : '' ) . ': ' . $result->get_error_message() );
 				continue;
 			}
 

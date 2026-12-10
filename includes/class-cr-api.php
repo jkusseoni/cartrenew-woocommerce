@@ -75,10 +75,34 @@ class CartRenew_WC_API {
 			return new WP_Error(
 				'cartrenew_api_error',
 				sprintf( 'CartRenew API returned HTTP %d', $code ),
-				array( 'body' => wp_remote_retrieve_body( $response ) )
+				array(
+					'status' => (int) $code,
+					'body'   => wp_remote_retrieve_body( $response ),
+				)
 			);
 		}
 
 		return true;
+	}
+
+	/**
+	 * Whether a failed send may succeed on a later sweep: transport errors
+	 * (timeout, DNS, connection reset) and HTTP 408 / 425 / 429 / 5xx.
+	 * Anything else (401, 404, 422, ...) is final for this cart.
+	 */
+	public static function is_retryable_error( $error ) {
+		if ( ! is_wp_error( $error ) ) {
+			return false;
+		}
+
+		$code = $error->get_error_code();
+		if ( 'cartrenew_api_error' !== $code ) {
+			// WordPress HTTP transport errors; our own codes are never retried.
+			return 0 !== strpos( (string) $code, 'cartrenew_' );
+		}
+
+		$data   = $error->get_error_data();
+		$status = is_array( $data ) && isset( $data['status'] ) ? (int) $data['status'] : 0;
+		return in_array( $status, array( 408, 425, 429 ), true ) || ( $status >= 500 && $status <= 599 );
 	}
 }
