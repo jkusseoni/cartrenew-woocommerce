@@ -86,6 +86,26 @@ test( 'tracker: empty cart or disabled plugin writes nothing', function () {
 	assert_count( 0, $GLOBALS['wpdb']->all() );
 } );
 
+test( 'tracker: emptying the cart removes the tracking row so it is never messaged', function () {
+	configure_store();
+	WC()->cart->add_to_cart( 11, 1, 0, array() );
+	CartRenew_WC_Tracker::save_snapshot();
+	assert_same( 'tracking', row_by_key( 'session_guest123' )->status );
+	WC()->cart->items = array();
+	CartRenew_WC_Tracker::save_snapshot();
+	assert_null( row_by_key( 'session_guest123' ) );
+} );
+
+test( 'tracker: emptying the cart keeps sent / recovered / claimed rows', function () {
+	configure_store();
+	foreach ( array( 'sent', 'recovered', 'opted_out', 'pending_send' ) as $st ) {
+		$GLOBALS['wpdb']->query( 'DELETE FROM wp_cartrenew_carts' );
+		seed_cart( 'session_guest123', 60, array( 'status' => $st ) );
+		CartRenew_WC_Tracker::save_snapshot();
+		assert_same( $st, row_by_key( 'session_guest123' )->status, $st );
+	}
+} );
+
 test( 'tracker: logged-in user keyed by user id, name falls back to display name', function () {
 	configure_store();
 	$GLOBALS['wp']['user']['logged_in'] = true;

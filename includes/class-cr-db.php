@@ -8,7 +8,8 @@ if ( ! defined( 'ABSPATH' ) ) {
  *
  * Table: {prefix}cartrenew_carts
  * One row per tracked cart (keyed by session/cart hash). Status moves:
- *   tracking -> pending_send -> sent -> recovered (or opted_out)
+ *   tracking -> pending_send (claimed by cron) -> sent | send_failed,
+ *   and any of them -> recovered (or opted_out)
  */
 class CartRenew_WC_DB {
 
@@ -96,14 +97,52 @@ class CartRenew_WC_DB {
 		return $wpdb->insert_id;
 	}
 
-	public static function mark_status( $cart_key, $status, $extra = array() ) {
+	/**
+	 * Update a cart's status. With $expected_status the update only applies
+	 * while the row is still in that status (compare-and-set), so a concurrent
+	 * transition (e.g. recovered by an order) is never overwritten.
+	 * Returns the number of rows updated.
+	 */
+	public static function mark_status( $cart_key, $status, $extra = array(), $expected_status = null ) {
 		global $wpdb;
 		$table = self::table_name();
 
-		$data = array_merge( array( 'status' => $status ), $extra );
+		$data  = array_merge( array( 'status' => $status ), $extra );
+		$where = array( 'cart_key' => $cart_key );
+		if ( null !== $expected_status ) {
+			$where['status'] = $expected_status;
+		}
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- custom table, no core API available
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.NoCaching -- transient cart data, caching not beneficial
-		$wpdb->update( $table, $data, array( 'cart_key' => $cart_key ) );
+		return (int) $wpdb->update( $table, $data, $where );
+	}
+
+	/**
+	 * Atomically claim a tracking cart for sending (tracking -> pending_send).
+	 * Only one of two overlapping cron runs can win the claim.
+	 */
+	public static function claim_for_send( $cart_key ) {
+		return 0 < self::mark_status( $cart_key, 'pending_send', array(), 'tracking' );
+	}
+
+	/**
+	 * The shopper emptied the cart: drop the still-tracking snapshot so it is
+	 * never messaged. Sent / recovered / opted-out history is kept, and a row
+	 * claimed by a running cron sweep (pending_send) is left to it.
+	 */
+	public static function delete_tracking_cart( $cart_key ) {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- custom table, no core API available
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.NoCaching -- transient cart data, caching not beneficial
+		return $wpdb->delete(
+			self::table_name(),
+			array(
+				'cart_key' => $cart_key,
+				'status'   => 'tracking',
+			),
+			array( '%s', '%s' )
+		);
 	}
 
 	/**

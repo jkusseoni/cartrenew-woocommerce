@@ -178,3 +178,31 @@ test( 'cron: respects configured wait minutes', function () {
 	CartRenew_WC_Cron::run();
 	assert_count( 0, $GLOBALS['wp']['http_calls'] );
 } );
+
+// ---- Send claim (no double sends from overlapping cron runs) ----
+test( 'db: claim_for_send is atomic: only the first claim wins', function () {
+	seed_cart( 'x', 60 );
+	assert_true( CartRenew_WC_DB::claim_for_send( 'x' ) );
+	assert_false( CartRenew_WC_DB::claim_for_send( 'x' ), 'second claim' );
+	assert_same( 'pending_send', row_by_key( 'x' )->status );
+	seed_cart( 'r', 60, array( 'status' => 'recovered' ) );
+	assert_false( CartRenew_WC_DB::claim_for_send( 'r' ), 'recovered cart cannot be claimed' );
+} );
+
+test( 'db: mark_status with expected status never overwrites a concurrent transition', function () {
+	seed_cart( 'x', 60 );
+	CartRenew_WC_DB::claim_for_send( 'x' );
+	CartRenew_WC_DB::mark_status( 'x', 'recovered', array( 'order_id' => 9 ) ); // order placed mid-send
+	assert_same( 0, CartRenew_WC_DB::mark_status( 'x', 'sent', array(), 'pending_send' ) );
+	assert_same( 'recovered', row_by_key( 'x' )->status );
+} );
+
+test( 'cron: cart claimed by another run is skipped', function () {
+	configure_store();
+	seed_cart( 'x', 60 );
+	$carts = CartRenew_WC_DB::get_abandoned_carts( 20 );
+	assert_true( CartRenew_WC_DB::claim_for_send( $carts[0]->cart_key ) ); // other run
+	CartRenew_WC_Cron::run();
+	assert_count( 0, $GLOBALS['wp']['http_calls'] );
+	assert_same( 'pending_send', row_by_key( 'x' )->status );
+} );

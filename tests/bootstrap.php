@@ -123,6 +123,13 @@ class FakeWpdb {
 		return $st->rowCount();
 	}
 
+	public function delete( $table, $where, $format = null ) {
+		$cond = implode( ' AND ', array_map( function ( $c ) { return "{$c} = ?"; }, array_keys( $where ) ) );
+		$st   = $this->pdo->prepare( "DELETE FROM {$table} WHERE {$cond}" );
+		$st->execute( array_values( $where ) );
+		return $st->rowCount();
+	}
+
 	public function query( $sql ) {
 		return $this->pdo->exec( $sql );
 	}
