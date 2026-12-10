@@ -8,9 +8,13 @@ if ( ! defined( 'ABSPATH' ) ) {
  *
  * Table: {prefix}cartrenew_carts
  * One row per tracked cart (keyed by session/cart hash). Status moves:
- *   tracking -> pending_send -> sent -> recovered (or opted_out)
+ *   tracking -> pending_send (claimed by cron) -> sent | send_failed,
+ *   and any of them -> recovered (or opted_out)
  */
 class CartRenew_WC_DB {
+
+	/** Sends that may fail transiently before a cart is given up as send_failed. */
+	const MAX_SEND_ATTEMPTS = 5;
 
 	public static function table_name() {
 		global $wpdb;
@@ -40,6 +44,7 @@ class CartRenew_WC_DB {
 			created_at DATETIME NOT NULL,
 			sent_at DATETIME NULL,
 			restore_token VARCHAR(64) NULL,
+			send_attempts SMALLINT UNSIGNED NOT NULL DEFAULT 0,
 			PRIMARY KEY  (id),
 			KEY cart_key (cart_key),
 			KEY restore_token (restore_token),
@@ -96,14 +101,134 @@ class CartRenew_WC_DB {
 		return $wpdb->insert_id;
 	}
 
-	public static function mark_status( $cart_key, $status, $extra = array() ) {
+	/**
+	 * The shopper logged in: WooCommerce moved their guest session to their
+	 * user id, so move the guest snapshot (session_<id>) to the user's key.
+	 * Otherwise the guest row stays "tracking" while the order is recorded
+	 * against the user key, and a reminder goes out after the purchase.
+	 */
+	public static function migrate_cart_key( $old_cart_key, $new_cart_key ) {
+		global $wpdb;
+
+		if ( ! $old_cart_key || ! $new_cart_key || $old_cart_key === $new_cart_key ) {
+			return;
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- custom table, no core API available
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.NoCaching -- transient cart data, caching not beneficial
+		$old = $wpdb->get_row(
+			$wpdb->prepare(
+				"SELECT id, status FROM {$wpdb->prefix}cartrenew_carts WHERE cart_key = %s",
+				$old_cart_key
+			)
+		);
+		if ( ! $old ) {
+			return;
+		}
+
+		// An older still-tracking snapshot under the user key is superseded by
+		// the cart the shopper is using now (WooCommerce carries it over on login).
+		self::delete_tracking_cart( $new_cart_key );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- custom table, no core API available
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.NoCaching -- transient cart data, caching not beneficial
+		$taken = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT COUNT(*) FROM {$wpdb->prefix}cartrenew_carts WHERE cart_key = %s",
+				$new_cart_key
+			)
+		);
+
+		if ( ! (int) $taken ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- custom table, no core API available
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.NoCaching -- transient cart data, caching not beneficial
+			$wpdb->update(
+				self::table_name(),
+				array(
+					'cart_key'      => $new_cart_key,
+					'last_activity' => current_time( 'mysql' ),
+				),
+				array( 'id' => $old->id )
+			);
+			return;
+		}
+
+		// The user key already has history (sent / recovered / ...): keep one row
+		// per key and drop the orphaned guest snapshot so it is never messaged.
+		self::delete_tracking_cart( $old_cart_key );
+	}
+
+	/**
+	 * Update a cart's status. With $expected_status the update only applies
+	 * while the row is still in that status (compare-and-set), so a concurrent
+	 * transition (e.g. recovered by an order) is never overwritten.
+	 * Returns the number of rows updated.
+	 */
+	public static function mark_status( $cart_key, $status, $extra = array(), $expected_status = null ) {
 		global $wpdb;
 		$table = self::table_name();
 
-		$data = array_merge( array( 'status' => $status ), $extra );
+		$data  = array_merge( array( 'status' => $status ), $extra );
+		$where = array( 'cart_key' => $cart_key );
+		if ( null !== $expected_status ) {
+			$where['status'] = $expected_status;
+		}
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- custom table, no core API available
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.NoCaching -- transient cart data, caching not beneficial
-		$wpdb->update( $table, $data, array( 'cart_key' => $cart_key ) );
+		return (int) $wpdb->update( $table, $data, $where );
+	}
+
+	/**
+	 * Atomically claim a tracking cart for sending (tracking -> pending_send).
+	 * Only one of two overlapping cron runs can win the claim.
+	 */
+	public static function claim_for_send( $cart_key ) {
+		return 0 < self::mark_status( $cart_key, 'pending_send', array(), 'tracking' );
+	}
+
+	/**
+	 * A claimed cart failed transiently: hand it back to "tracking" so the next
+	 * sweep retries it, until MAX_SEND_ATTEMPTS failures, then send_failed.
+	 * Returns true when the cart will be retried.
+	 */
+	public static function release_for_retry( $cart_row ) {
+		$attempts = ( isset( $cart_row->send_attempts ) ? (int) $cart_row->send_attempts : 0 ) + 1;
+
+		if ( $attempts >= self::MAX_SEND_ATTEMPTS ) {
+			self::mark_status(
+				$cart_row->cart_key,
+				'send_failed',
+				array(
+					'sent_at'       => current_time( 'mysql' ),
+					'send_attempts' => $attempts,
+				),
+				'pending_send'
+			);
+			return false;
+		}
+
+		self::mark_status( $cart_row->cart_key, 'tracking', array( 'send_attempts' => $attempts ), 'pending_send' );
+		return true;
+	}
+
+	/**
+	 * The shopper emptied the cart: drop the still-tracking snapshot so it is
+	 * never messaged. Sent / recovered / opted-out history is kept, and a row
+	 * claimed by a running cron sweep (pending_send) is left to it.
+	 */
+	public static function delete_tracking_cart( $cart_key ) {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- custom table, no core API available
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.NoCaching -- transient cart data, caching not beneficial
+		return $wpdb->delete(
+			self::table_name(),
+			array(
+				'cart_key' => $cart_key,
+				'status'   => 'tracking',
+			),
+			array( '%s', '%s' )
+		);
 	}
 
 	/**

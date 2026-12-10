@@ -30,6 +30,9 @@ class WP_Error {
 	public function get_error_message() {
 		return $this->message;
 	}
+	public function get_error_data() {
+		return $this->data;
+	}
 }
 
 /** Thrown by stubs of functions that end the request in WordPress. */
@@ -73,7 +76,8 @@ class FakeWpdb {
 				last_activity TEXT NOT NULL,
 				created_at TEXT NOT NULL,
 				sent_at TEXT NULL,
-				restore_token TEXT NULL
+				restore_token TEXT NULL,
+				send_attempts INTEGER NOT NULL DEFAULT 0
 			)'
 		);
 	}
@@ -102,6 +106,11 @@ class FakeWpdb {
 		return $row ? $row : null;
 	}
 
+	public function get_var( $sql ) {
+		$v = $this->pdo->query( $sql )->fetchColumn();
+		return false === $v ? null : $v;
+	}
+
 	public function get_results( $sql ) {
 		return $this->pdo->query( $sql )->fetchAll( PDO::FETCH_OBJ );
 	}
@@ -120,6 +129,13 @@ class FakeWpdb {
 		$cond = implode( ' AND ', array_map( function ( $c ) { return "{$c} = ?"; }, array_keys( $where ) ) );
 		$st   = $this->pdo->prepare( "UPDATE {$table} SET {$set} WHERE {$cond}" );
 		$st->execute( array_merge( array_values( $data ), array_values( $where ) ) );
+		return $st->rowCount();
+	}
+
+	public function delete( $table, $where, $format = null ) {
+		$cond = implode( ' AND ', array_map( function ( $c ) { return "{$c} = ?"; }, array_keys( $where ) ) );
+		$st   = $this->pdo->prepare( "DELETE FROM {$table} WHERE {$cond}" );
+		$st->execute( array_values( $where ) );
 		return $st->rowCount();
 	}
 
@@ -197,6 +213,19 @@ function update_option( $k, $v ) {
 }
 function delete_option( $k ) {
 	unset( $GLOBALS['wp']['options'][ $k ] );
+	return true;
+}
+function get_user_meta( $uid, $k = '', $single = false ) {
+	return $GLOBALS['wp']['user_meta'][ $uid ][ $k ] ?? '';
+}
+function update_user_meta( $uid, $k, $v ) {
+	$GLOBALS['wp']['user_meta'][ $uid ][ $k ] = $v;
+	return true;
+}
+function delete_metadata( $type, $id, $k, $v = '', $all = false ) {
+	foreach ( $GLOBALS['wp']['user_meta'] ?? array() as $uid => $meta ) {
+		unset( $GLOBALS['wp']['user_meta'][ $uid ][ $k ] );
+	}
 	return true;
 }
 function get_transient( $k ) {

@@ -7,6 +7,7 @@ test( 'db: schema has restore_token and dbDelta-safe PRIMARY KEY spacing', funct
 	assert_contains( 'restore_token VARCHAR(64) NULL', $sql );
 	assert_contains( 'PRIMARY KEY  (id)', $sql, 'dbDelta needs two spaces' );
 	assert_contains( 'KEY restore_token (restore_token)', $sql );
+	assert_contains( 'send_attempts SMALLINT UNSIGNED NOT NULL DEFAULT 0', $sql );
 } );
 
 test( 'db: upsert inserts with 32-char token and tracking status', function () {
@@ -120,22 +121,61 @@ test( 'cron: success marks sent with sent_at', function () {
 	assert_true( null !== $r->sent_at );
 } );
 
-test( 'cron: API error marks send_failed and continues with next cart', function () {
+test( 'cron: final API error (422) marks send_failed and continues with next cart', function () {
 	configure_store();
 	seed_cart( 'x', 90 );
 	seed_cart( 'y', 60 );
-	queue_http( http_response( 500 ), http_response( 200 ) );
+	queue_http( http_response( 422 ), http_response( 200 ) );
 	CartRenew_WC_Cron::run();
 	assert_same( 'send_failed', row_by_key( 'x' )->status );
 	assert_same( 'sent', row_by_key( 'y' )->status );
 } );
 
-test( 'cron: network WP_Error marks send_failed', function () {
+test( 'cron: transient failures (network, 408, 425, 429, 5xx) go back to tracking for retry', function () {
+	configure_store();
+	$fails = array( new WP_Error( 'http_request_failed', 'timeout' ), http_response( 408 ), http_response( 425 ), http_response( 429 ), http_response( 500 ), http_response( 503 ) );
+	foreach ( $fails as $i => $f ) {
+		seed_cart( "t$i", 90 - $i );
+		queue_http( $f );
+	}
+	CartRenew_WC_Cron::run();
+	foreach ( $fails as $i => $f ) {
+		$r = row_by_key( "t$i" );
+		assert_same( 'tracking', $r->status, "t$i" );
+		assert_same( 1, (int) $r->send_attempts, "t$i attempts" );
+	}
+	queue_http( http_response( 200 ) );
+	CartRenew_WC_Cron::run();
+	assert_same( 'sent', row_by_key( 't0' )->status, 'retried and sent' );
+} );
+
+test( 'cron: transient retries are capped, then send_failed', function () {
 	configure_store();
 	seed_cart( 'x', 60 );
-	queue_http( new WP_Error( 'http_request_failed', 'timeout' ) );
-	CartRenew_WC_Cron::run();
+	for ( $i = 1; $i <= CartRenew_WC_DB::MAX_SEND_ATTEMPTS; $i++ ) {
+		queue_http( http_response( 503 ) );
+		CartRenew_WC_Cron::run();
+	}
+	assert_count( CartRenew_WC_DB::MAX_SEND_ATTEMPTS, $GLOBALS['wp']['http_calls'] );
 	assert_same( 'send_failed', row_by_key( 'x' )->status );
+	CartRenew_WC_Cron::run();
+	assert_count( CartRenew_WC_DB::MAX_SEND_ATTEMPTS, $GLOBALS['wp']['http_calls'], 'no more sends' );
+} );
+
+test( 'api: is_retryable_error classification', function () {
+	$api = function ( $status ) {
+		return new WP_Error( 'cartrenew_api_error', 'x', array( 'status' => $status ) );
+	};
+	foreach ( array( 408, 425, 429, 500, 502, 503, 599 ) as $c ) {
+		assert_true( CartRenew_WC_API::is_retryable_error( $api( $c ) ), (string) $c );
+	}
+	foreach ( array( 400, 401, 403, 404, 409, 422 ) as $c ) {
+		assert_false( CartRenew_WC_API::is_retryable_error( $api( $c ) ), (string) $c );
+	}
+	assert_true( CartRenew_WC_API::is_retryable_error( new WP_Error( 'http_request_failed', 'timeout' ) ) );
+	assert_false( CartRenew_WC_API::is_retryable_error( new WP_Error( 'cartrenew_trial_limit', '' ) ) );
+	assert_false( CartRenew_WC_API::is_retryable_error( new WP_Error( 'cartrenew_not_configured', '' ) ) );
+	assert_false( CartRenew_WC_API::is_retryable_error( true ) );
 } );
 
 test( 'cron: 402 sets limit flag (6h), leaves carts untouched, stops loop', function () {
@@ -177,4 +217,32 @@ test( 'cron: respects configured wait minutes', function () {
 	seed_cart( 'x', 45 );
 	CartRenew_WC_Cron::run();
 	assert_count( 0, $GLOBALS['wp']['http_calls'] );
+} );
+
+// ---- Send claim (no double sends from overlapping cron runs) ----
+test( 'db: claim_for_send is atomic: only the first claim wins', function () {
+	seed_cart( 'x', 60 );
+	assert_true( CartRenew_WC_DB::claim_for_send( 'x' ) );
+	assert_false( CartRenew_WC_DB::claim_for_send( 'x' ), 'second claim' );
+	assert_same( 'pending_send', row_by_key( 'x' )->status );
+	seed_cart( 'r', 60, array( 'status' => 'recovered' ) );
+	assert_false( CartRenew_WC_DB::claim_for_send( 'r' ), 'recovered cart cannot be claimed' );
+} );
+
+test( 'db: mark_status with expected status never overwrites a concurrent transition', function () {
+	seed_cart( 'x', 60 );
+	CartRenew_WC_DB::claim_for_send( 'x' );
+	CartRenew_WC_DB::mark_status( 'x', 'recovered', array( 'order_id' => 9 ) ); // order placed mid-send
+	assert_same( 0, CartRenew_WC_DB::mark_status( 'x', 'sent', array(), 'pending_send' ) );
+	assert_same( 'recovered', row_by_key( 'x' )->status );
+} );
+
+test( 'cron: cart claimed by another run is skipped', function () {
+	configure_store();
+	seed_cart( 'x', 60 );
+	$carts = CartRenew_WC_DB::get_abandoned_carts( 20 );
+	assert_true( CartRenew_WC_DB::claim_for_send( $carts[0]->cart_key ) ); // other run
+	CartRenew_WC_Cron::run();
+	assert_count( 0, $GLOBALS['wp']['http_calls'] );
+	assert_same( 'pending_send', row_by_key( 'x' )->status );
 } );

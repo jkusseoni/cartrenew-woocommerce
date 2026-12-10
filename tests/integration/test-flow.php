@@ -120,14 +120,15 @@ test( 'IT send: unknown store_id -> 404 -> send_failed', function () {
 	assert_same( 'send_failed', row_by_key( 'k' )->status );
 } );
 
-test( 'IT send: WhatsApp provider failure (502) -> send_failed', function () {
+test( 'IT send: WhatsApp provider failure (502) -> back to tracking for retry', function () {
 	it_reset();
 	list( $id, $key ) = it_connect();
 	it_configure( $id, $key );
 	it_ctl( '/__fail_next', array() );
 	seed_cart( 'k', 60 );
 	CartRenew_WC_Cron::run();
-	assert_same( 'send_failed', row_by_key( 'k' )->status );
+	assert_same( 'tracking', row_by_key( 'k' )->status );
+	assert_same( 1, (int) row_by_key( 'k' )->send_attempts );
 } );
 
 test( 'IT send: re-sending an already messaged cart is idempotent (no 2nd WhatsApp)', function () {

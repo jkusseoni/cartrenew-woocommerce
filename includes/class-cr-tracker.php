@@ -10,15 +10,63 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class CartRenew_WC_Tracker {
 
+	/** User meta: id of the order that closed the user's previous cart. */
+	const CYCLE_META = 'cartrenew_cart_cycle';
+
 	public static function init() {
 		add_action( 'woocommerce_cart_updated', array( __CLASS__, 'save_snapshot' ) );
 		add_action( 'woocommerce_add_to_cart', array( __CLASS__, 'save_snapshot' ) );
 		add_action( 'woocommerce_after_cart_item_quantity_update', array( __CLASS__, 'save_snapshot' ) );
 		add_action( 'woocommerce_cart_item_removed', array( __CLASS__, 'save_snapshot' ) );
 
+		// Login: follow WooCommerce moving the guest session to the user id
+		// (WooCommerce 8.8+), with wp_login as the fallback for older versions.
+		add_action( 'woocommerce_guest_session_to_user_id', array( __CLASS__, 'migrate_guest_cart' ), 10, 2 );
+		add_action( 'wp_login', array( __CLASS__, 'migrate_guest_cart_on_login' ), 10, 2 );
+
 		// Order placed → this cart is recovered, stop any pending send.
 		add_action( 'woocommerce_checkout_order_processed', array( __CLASS__, 'mark_recovered' ), 10, 1 );
 		add_action( 'woocommerce_thankyou', array( __CLASS__, 'mark_recovered' ), 10, 1 );
+	}
+
+	/**
+	 * Hook: woocommerce_guest_session_to_user_id( $guest_session_id, $user_session_id ).
+	 */
+	public static function migrate_guest_cart( $guest_session_id, $user_id ) {
+		$user_id = absint( $user_id );
+		if ( '' === (string) $guest_session_id || ! $user_id || (string) $guest_session_id === (string) $user_id ) {
+			return;
+		}
+		CartRenew_WC_DB::migrate_cart_key( 'session_' . $guest_session_id, self::user_cart_key( $user_id ) );
+	}
+
+	/**
+	 * Hook: wp_login( $user_login, $user ). At this point the WooCommerce
+	 * session still carries the guest customer id.
+	 */
+	public static function migrate_guest_cart_on_login( $user_login, $user = null ) {
+		if ( ! function_exists( 'WC' ) || ! WC() || ! WC()->session || ! is_object( $user ) || empty( $user->ID ) ) {
+			return;
+		}
+		$guest_session_id = (string) WC()->session->get_customer_id();
+		// A numeric customer id is a logged-in user's session, not a guest one.
+		if ( '' === $guest_session_id || ctype_digit( $guest_session_id ) ) {
+			return;
+		}
+		self::migrate_guest_cart( $guest_session_id, $user->ID );
+	}
+
+	/**
+	 * user_<id>, plus the id of the user's last order once they have bought:
+	 * each completed order starts a new cart key, so the next abandoned cart
+	 * is tracked afresh (the old row stays recovered, and the backend, which
+	 * de-duplicates per cart_key, sees a new cart). Page views alone never
+	 * re-arm a recovered cart.
+	 */
+	private static function user_cart_key( $user_id ) {
+		$user_id = absint( $user_id );
+		$cycle   = absint( get_user_meta( $user_id, self::CYCLE_META, true ) );
+		return 'user_' . $user_id . ( $cycle ? '_o' . $cycle : '' );
 	}
 
 	/**
@@ -30,7 +78,7 @@ class CartRenew_WC_Tracker {
 		}
 
 		if ( is_user_logged_in() ) {
-			return 'user_' . get_current_user_id();
+			return self::user_cart_key( get_current_user_id() );
 		}
 
 		$customer_id = WC()->session->get_customer_id();
@@ -43,12 +91,18 @@ class CartRenew_WC_Tracker {
 			return;
 		}
 
-		if ( ! WC()->cart || WC()->cart->is_empty() ) {
+		if ( ! WC()->cart ) {
 			return;
 		}
 
 		$cart_key = self::get_cart_key();
 		if ( ! $cart_key ) {
+			return;
+		}
+
+		// Emptied cart: nothing left to recover, so stop the pending reminder.
+		if ( WC()->cart->is_empty() ) {
+			CartRenew_WC_DB::delete_tracking_cart( $cart_key );
 			return;
 		}
 
@@ -98,6 +152,11 @@ class CartRenew_WC_Tracker {
 		}
 
 		CartRenew_WC_DB::mark_status( $cart_key, 'recovered', array( 'order_id' => absint( $order_id ) ) );
+
+		// Logged-in shopper: their next cart gets a new key (see user_cart_key()).
+		if ( is_user_logged_in() && absint( $order_id ) ) {
+			update_user_meta( get_current_user_id(), self::CYCLE_META, absint( $order_id ) );
+		}
 
 		// The shopper came back through a WhatsApp restore link: the original cart
 		// (the one the reminder was sent for) is the one that was recovered.
